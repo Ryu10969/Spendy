@@ -29,6 +29,13 @@ import org.springframework.web.context.support.AnnotationConfigWebApplicationCon
 import org.springframework.web.servlet.config.annotation.EnableWebMvc;
 
 import com.splitmate.analytics.dto.AnalyticsComparisonResponse;
+import com.splitmate.analytics.dto.AnalyticsCategoryResponse;
+import com.splitmate.analytics.dto.AnalyticsMonthResponse;
+import com.splitmate.analytics.dto.AnalyticsOverviewResponse;
+import com.splitmate.analytics.dto.AnalyticsOverviewResponse.EndMonthComparison;
+import com.splitmate.analytics.dto.AnalyticsOverviewResponse.MonthlyCategoryBreakdownItem;
+import com.splitmate.analytics.dto.AnalyticsOverviewResponse.Period;
+import com.splitmate.analytics.dto.AnalyticsOverviewResponse.ProjectSpending;
 import com.splitmate.analytics.dto.AnalyticsTrendResponse;
 import com.splitmate.analytics.dto.ProjectMonthlyAnalyticsResponse;
 import com.splitmate.analytics.service.AnalyticsAmountOutOfRangeException;
@@ -37,6 +44,7 @@ import com.splitmate.analytics.service.AnalyticsScopeUnsupportedException;
 import com.splitmate.analytics.service.AnalyticsService;
 import com.splitmate.common.error.GlobalExceptionHandler;
 import com.splitmate.project.domain.ProjectCurrency;
+import com.splitmate.project.domain.ProjectType;
 import com.splitmate.project.service.ProjectNotFoundException;
 import com.splitmate.settlement.domain.SettlementScopeType;
 
@@ -53,7 +61,8 @@ class AnalyticsControllerTests {
         service = mock(AnalyticsService.class);
         LocalValidatorFactoryBean validator = new LocalValidatorFactoryBean();
         validator.afterPropertiesSet();
-        mvc = MockMvcBuilders.standaloneSetup(new AnalyticsController(service), new AnalyticsOverviewController(service))
+        mvc = MockMvcBuilders.standaloneSetup(new AnalyticsController(service), new AnalyticsOverviewController(service),
+                        new DemoOverviewController(service))
                 .setControllerAdvice(new GlobalExceptionHandler()).setValidator(validator).build();
     }
 
@@ -117,6 +126,32 @@ class AnalyticsControllerTests {
         mvc.perform(overview(tokens.toArray(String[]::new), "9998-01", "9999-12", "CONTINUOUS"))
                 .andExpect(status().isOk());
         verify(service).getOverview(tokens, YearMonth.of(9998, 1), YearMonth.of(9999, 12), "CONTINUOUS");
+    }
+
+    @Test
+    void bothOverviewRoutesReturnTheRequiredMonthlyCategoryRowsWithExplicitNull() throws Exception {
+        String month = MONTH.toString();
+        when(service.getOverview(List.of(TOKEN), MONTH, MONTH, "CONTINUOUS"))
+                .thenReturn(new AnalyticsOverviewResponse(
+                        ProjectType.CONTINUOUS, "EXCLUDED", ProjectCurrency.JPY, new Period(month, month),
+                        List.of(TOKEN), List.of(), 100, 1,
+                        new EndMonthComparison(month, 100, "2026-09", 0L, 100L, null, "NO_PREVIOUS_DATA"),
+                        List.of(new AnalyticsCategoryResponse(null, 100, 1)),
+                        List.of(new AnalyticsMonthResponse(month, 100, 1)),
+                        List.of(new MonthlyCategoryBreakdownItem(month, null, 100, 1)),
+                        List.of(new ProjectSpending(TOKEN, "Home", 100, 1))));
+
+        for (String path : List.of("/api/analytics", "/api/demo/analytics")) {
+            mvc.perform(get(path).queryParam("projectToken", TOKEN).queryParam("startMonth", month)
+                            .queryParam("endMonth", month).queryParam("projectType", "CONTINUOUS"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.monthlyCategoryBreakdown.length()").value(1))
+                    .andExpect(jsonPath("$.monthlyCategoryBreakdown[0].month").value(month))
+                    .andExpect(jsonPath("$.monthlyCategoryBreakdown[0].category").hasJsonPath())
+                    .andExpect(jsonPath("$.monthlyCategoryBreakdown[0].category").value((Object) null))
+                    .andExpect(jsonPath("$.monthlyCategoryBreakdown[0].totalExpense").value(100))
+                    .andExpect(jsonPath("$.monthlyCategoryBreakdown[0].expenseCount").value(1));
+        }
     }
 
     @Test

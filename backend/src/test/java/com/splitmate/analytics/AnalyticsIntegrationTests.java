@@ -9,6 +9,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.YearMonth;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
@@ -26,6 +27,7 @@ import org.springframework.validation.beanvalidation.LocalValidatorFactoryBean;
 
 import com.splitmate.analytics.controller.AnalyticsController;
 import com.splitmate.analytics.dto.AnalyticsMemberResponse;
+import com.splitmate.analytics.dto.AnalyticsOverviewResponse.MonthlyCategoryBreakdownItem;
 import com.splitmate.analytics.service.AnalyticsAmountOutOfRangeException;
 import com.splitmate.analytics.service.AnalyticsCalculationException;
 import com.splitmate.analytics.service.AnalyticsScopeUnsupportedException;
@@ -235,6 +237,21 @@ class AnalyticsIntegrationTests {
         assertThat(overview.expenseCount()).isEqualTo(500);
         assertThat(overview.monthlyTrend()).hasSize(24);
         assertThat(statistics.getPrepareStatementCount()).isEqualTo(3);
+
+        List<String> maximumSelection = new ArrayList<>(overview.includedProjectTokens());
+        while (maximumSelection.size() < 20) {
+            maximumSelection.add(project(ProjectType.CONTINUOUS).getPublicToken());
+        }
+        entityManager.clear();
+        statistics.clear();
+        var maximumOverview = analyticsService.getOverview(maximumSelection, MONTH.minusMonths(23), MONTH, "CONTINUOUS");
+        assertThat(maximumOverview.includedProjectTokens()).hasSize(20);
+        assertThat(maximumOverview.projectComparison()).hasSize(20);
+        assertThat(maximumOverview.monthlyTrend()).hasSize(24);
+        assertThat(maximumOverview.monthlyCategoryBreakdown()).containsExactly(
+                new MonthlyCategoryBreakdownItem(MONTH.toString(), ExpenseCategory.OTHER, 1500, 500));
+        assertThat(statistics.getPrepareStatementCount()).isEqualTo(3);
+
         var plan = jdbc.queryForList("EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM expenses WHERE project_id = ? AND paid_on BETWEEN ? AND ?",
                 String.class, project.getId(), MONTH.atDay(1), MONTH.atEndOfMonth());
         assertThat(plan).anyMatch(line -> line.contains("actual time="));
@@ -298,6 +315,10 @@ class AnalyticsIntegrationTests {
         assertThat(overview.categoryBreakdown()).extracting(row -> row.category())
                 .containsExactly(ExpenseCategory.FOOD, ExpenseCategory.OTHER, null);
         assertThat(overview.categoryBreakdown()).extracting(row -> row.totalExpense()).containsExactly(200L, 500L, 100L);
+        assertThat(overview.monthlyCategoryBreakdown()).containsExactly(
+                new MonthlyCategoryBreakdownItem("2026-09", ExpenseCategory.FOOD, 200, 1),
+                new MonthlyCategoryBreakdownItem("2026-10", ExpenseCategory.OTHER, 500, 1),
+                new MonthlyCategoryBreakdownItem("2026-10", null, 100, 1));
         assertThat(overview.projectComparison()).anySatisfy(row -> {
             assertThat(row.publicToken()).isEqualTo(empty.getPublicToken());
             assertThat(row.totalExpense()).isZero();
@@ -307,6 +328,9 @@ class AnalyticsIntegrationTests {
         assertThat(singleMonth.totalExpense()).isEqualTo(600);
         assertThat(singleMonth.endMonthComparison().previousTotalExpense()).isEqualTo(200);
         assertThat(singleMonth.endMonthComparison().percentageChange()).isEqualTo("200.00");
+        assertThat(singleMonth.monthlyCategoryBreakdown()).containsExactly(
+                new MonthlyCategoryBreakdownItem("2026-10", ExpenseCategory.OTHER, 500, 1),
+                new MonthlyCategoryBreakdownItem("2026-10", null, 100, 1));
     }
 
     @Test
@@ -319,6 +343,7 @@ class AnalyticsIntegrationTests {
         assertThat(empty.totalExpense()).isZero();
         assertThat(empty.projectComparison()).isEmpty();
         assertThat(empty.monthlyTrend()).extracting(row -> row.expenseCount()).containsExactly(0L, 0L);
+        assertThat(empty.monthlyCategoryBreakdown()).isEmpty();
         assertThat(empty.endMonthComparison().comparisonState()).isEqualTo("BOTH_MONTHS_EMPTY");
         assertThat(empty.excludedProjects()).extracting(row -> row.publicToken()).containsExactly(event.getPublicToken());
         for (String token : List.of("A".repeat(43), deleted.getPublicToken())) {
@@ -344,6 +369,9 @@ class AnalyticsIntegrationTests {
         Expense secondExpense = expense(second, secondMember, 1, null, MONTH.atDay(1), List.of(secondMember), List.of(1L));
         var singleMonth = analyticsService.getOverview(tokens, MONTH, MONTH, "CONTINUOUS");
         assertThat(singleMonth.endMonthComparison().previousTotalExpense()).isEqualTo(max);
+        var atBoundary = analyticsService.getOverview(tokens, MONTH.minusMonths(1), MONTH.minusMonths(1), "CONTINUOUS");
+        assertThat(atBoundary.monthlyCategoryBreakdown()).containsExactly(
+                new MonthlyCategoryBreakdownItem("2026-09", ExpenseCategory.FOOD, max, 1));
         assertThatThrownBy(() -> analyticsService.getOverview(tokens, MONTH.minusMonths(1), MONTH, "CONTINUOUS"))
                 .isInstanceOf(AnalyticsAmountOutOfRangeException.class);
         jdbc.update("UPDATE expense_participants SET member_id = ? WHERE expense_id = ?", firstMember.getId(), secondExpense.getId());

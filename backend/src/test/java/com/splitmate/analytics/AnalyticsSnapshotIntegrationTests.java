@@ -17,6 +17,8 @@ import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -26,7 +28,9 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import com.splitmate.analytics.dto.AnalyticsMemberResponse;
+import com.splitmate.analytics.dto.AnalyticsOverviewResponse.MonthlyCategoryBreakdownItem;
 import com.splitmate.analytics.service.AnalyticsService;
+import com.splitmate.expense.domain.ExpenseCategory;
 import com.splitmate.expense.dto.CreateExpenseRequest;
 import com.splitmate.expense.dto.ExpenseResponse;
 import com.splitmate.expense.dto.UpdateExpenseRequest;
@@ -109,10 +113,12 @@ class AnalyticsSnapshotIntegrationTests {
         }
     }
 
-    @Test
-    void overviewUsesOneSnapshotAcrossProjectsWhileAnotherProjectChanges() throws Exception {
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    void overviewUsesOneSnapshotAcrossProjectsWhileAnotherProjectChanges(int months) throws Exception {
         Fixture first = fixture();
         Fixture second = fixture();
+        YearMonth start = MONTH.minusMonths(months - 1L);
         List<String> tokens = List.of(first.project().getPublicToken(), second.project().getPublicToken());
         CountDownLatch expensesRead = new CountDownLatch(1);
         CountDownLatch continueRead = new CountDownLatch(1);
@@ -125,19 +131,26 @@ class AnalyticsSnapshotIntegrationTests {
             return result;
         }).when(expenses).findByProject_IdInAndPaidOnBetween(any(), any(), any());
         try (var executor = Executors.newFixedThreadPool(2)) {
-            var read = executor.submit(() -> analyticsService.getOverview(tokens, MONTH, MONTH, "CONTINUOUS"));
+            var read = executor.submit(() -> analyticsService.getOverview(tokens, start, MONTH, "CONTINUOUS"));
             if (!expensesRead.await(10, TimeUnit.SECONDS)) read.get(1, TimeUnit.SECONDS);
             assertThat(expensesRead.getCount()).isZero();
             var write = executor.submit(() -> expenseService.updateExpense(second.project().getPublicToken(),
                     second.expense().id(), new UpdateExpenseRequest(second.alice().getId(),
                             List.of(second.bob().getId()), BigDecimal.valueOf(300), "Changed",
-                            null, null, MONTH.atDay(1), second.expense().version())));
+                            ExpenseCategory.UTILITIES, null, start.atDay(1), second.expense().version())));
             assertThat(write.get(10, TimeUnit.SECONDS).amount()).isEqualTo(300);
             continueRead.countDown();
             var original = read.get(10, TimeUnit.SECONDS);
             assertThat(original.totalExpense()).isEqualTo(200);
             assertThat(original.projectComparison()).extracting(row -> row.totalExpense()).containsExactly(100L, 100L);
-            assertThat(analyticsService.getOverview(tokens, MONTH, MONTH, "CONTINUOUS").totalExpense()).isEqualTo(400);
+            assertThat(original.monthlyCategoryBreakdown()).containsExactly(
+                    new MonthlyCategoryBreakdownItem(MONTH.toString(), null, 200, 2));
+
+            var updated = analyticsService.getOverview(tokens, start, MONTH, "CONTINUOUS");
+            assertThat(updated.totalExpense()).isEqualTo(400);
+            assertThat(updated.monthlyCategoryBreakdown()).containsExactly(
+                    new MonthlyCategoryBreakdownItem(start.toString(), ExpenseCategory.UTILITIES, 300, 1),
+                    new MonthlyCategoryBreakdownItem(MONTH.toString(), null, 100, 1));
         } finally {
             continueRead.countDown();
             cleanup(first);

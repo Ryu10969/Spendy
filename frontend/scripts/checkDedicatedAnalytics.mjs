@@ -18,7 +18,7 @@ import { build, createServer } from "vite";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const base = "src/pages/AnalyticsPage/";
-function load(relative, { dev = false, react = React, lazy = React.lazy, motionReact = Motion } = {}) {
+function load(relative, { dev = false, react = React, lazy = React.lazy, motionReact = Motion, apiRequest } = {}) {
   const cache = new Map();
   function read(path) {
     if (cache.has(path)) return cache.get(path);
@@ -27,6 +27,7 @@ function load(relative, { dev = false, react = React, lazy = React.lazy, motionR
     }).outputText;
     const module = { exports: {} }; cache.set(path, module.exports);
     new Function("exports", "require", code)(module.exports, (name) => {
+      if (name === "./client" && apiRequest) return { apiRequest };
       if (name.endsWith("/ThemeProvider")) return { useTheme: () => ({ theme: "light", toggleTheme() {} }) };
       if (name === "react/jsx-runtime") return jsxRuntime;
       if (name === "motion/react") return motionReact;
@@ -643,6 +644,173 @@ try {
 }
 assert.equal(observers.size, 0); assert.equal(listeners.size, 0);
 console.log("Line Motion: actual points interpolation/derived coordinates/observer + simulated React lifecycle PASS; browser paint/scroll unverified.");
+{
+  const startMonth = "2026-12";
+  const endMonth = "2027-02";
+  const publicToken = "T".repeat(43);
+  const secondToken = "U".repeat(43);
+  const otherToken = "V".repeat(43);
+  const zeroProject = { publicToken: secondToken, name: "Empty", totalExpense: 0, expenseCount: 0 };
+  const food = { month: startMonth, category: "FOOD", totalExpense: 30, expenseCount: 1 };
+  const utilities = { month: startMonth, category: "UTILITIES", totalExpense: 10, expenseCount: 1 };
+  const unclassified = { month: endMonth, category: null, totalExpense: 20, expenseCount: 1 };
+  const overview = {
+    projectType: "CONTINUOUS", eventInclusion: "EXCLUDED", currency: "JPY",
+    includedProjectTokens: [publicToken, secondToken], excludedProjects: [], period: { startMonth, endMonth },
+    totalExpense: 60, expenseCount: 3,
+    endMonthComparison: {
+      month: endMonth, previousMonth: "2027-01", totalExpense: 20, previousTotalExpense: 0, difference: 20,
+      percentageChange: null, comparisonState: "NO_PREVIOUS_DATA",
+    },
+    monthlyTrend: [
+      { month: startMonth, totalExpense: 40, expenseCount: 2 },
+      { month: "2027-01", totalExpense: 0, expenseCount: 0 },
+      { month: endMonth, totalExpense: 20, expenseCount: 1 },
+    ],
+    monthlyCategoryBreakdown: [food, utilities, unclassified],
+    categoryBreakdown: [
+      { category: "FOOD", totalExpense: 30, expenseCount: 1 },
+      { category: "UTILITIES", totalExpense: 10, expenseCount: 1 },
+      { category: null, totalExpense: 20, expenseCount: 1 },
+    ],
+    projectComparison: [{ publicToken, name: "Home", totalExpense: 60, expenseCount: 3 }, zeroProject],
+  };
+  const cases = [
+    ["null field", { monthlyCategoryBreakdown: null }],
+    ["non-array field", { monthlyCategoryBreakdown: {} }],
+    ["null row", { monthlyCategoryBreakdown: [null, utilities, unclassified] }],
+    ["unknown category", { monthlyCategoryBreakdown: [{ ...food, category: "HOUSING" }, utilities, unclassified] }],
+    ["duplicate row", { monthlyCategoryBreakdown: [food, food, utilities, unclassified] }],
+    ["out-of-period month", { monthlyCategoryBreakdown: [{ ...food, month: "2026-11" }, utilities, unclassified] }],
+    ["invalid month format", { monthlyCategoryBreakdown: [food, utilities, { ...unclassified, month: "2027-2" }] }],
+    ["reversed months", { monthlyCategoryBreakdown: [unclassified, food, utilities] }],
+    ["reversed categories", { monthlyCategoryBreakdown: [utilities, food, unclassified] }],
+    ["missing spending", { monthlyCategoryBreakdown: [] }],
+    ["month mismatch", { monthlyCategoryBreakdown: [food, utilities, { ...unclassified, month: "2027-01" }] }],
+    ["duplicate trend month", { monthlyTrend: [overview.monthlyTrend[0], overview.monthlyTrend[0], overview.monthlyTrend[2]] }],
+    ["trend month gap", { monthlyTrend: [overview.monthlyTrend[0], overview.monthlyTrend[2]] }],
+    ["trend month order", { monthlyTrend: [...overview.monthlyTrend].reverse() }],
+    ["duplicate period category", { categoryBreakdown: [overview.categoryBreakdown[0], ...overview.categoryBreakdown] }],
+    ["unknown period category", { categoryBreakdown: [{ ...overview.categoryBreakdown[0], category: "X" }, ...overview.categoryBreakdown.slice(1)] }],
+    ["period category mismatch", { monthlyCategoryBreakdown: [{ ...food, totalExpense: 31 }, { ...utilities, totalExpense: 9 }, unclassified] }],
+  ];
+  const comparison = edits => ({ endMonthComparison: { ...overview.endMonthComparison, ...edits } });
+  const invalidRetainedFields = [
+    ["missing trend", { monthlyTrend: undefined }],
+    ["null category breakdown", { categoryBreakdown: null }],
+    ["invalid excluded Project", { includedProjectTokens: [publicToken], excludedProjects: [{ publicToken: secondToken }] }],
+    ["Project outside the selection", { projectComparison: [overview.projectComparison[0], { ...zeroProject, publicToken: otherToken }] }],
+    ["duplicate Project", { projectComparison: [overview.projectComparison[0], { ...zeroProject, publicToken }] }],
+    ["omitted zero-spending Project", { projectComparison: [overview.projectComparison[0]] }],
+    ["end month total mismatch", comparison({ totalExpense: 21, difference: 21 })],
+    ["previous month total mismatch", comparison({ previousTotalExpense: 10, difference: 10, percentageChange: "100.00", comparisonState: "COMPARABLE" })],
+    ["not the immediately preceding month", comparison({ previousMonth: startMonth })],
+    ["wrong difference", comparison({ difference: 19 })],
+    ["wrong comparison state", comparison({ comparisonState: "BOTH_MONTHS_EMPTY" })],
+    ["percentage with zero baseline", comparison({ percentageChange: "0.00" })],
+    ["missing previous month", comparison({ previousMonth: undefined })],
+    ["period amount mismatch", { totalExpense: 61 }],
+    ["period count mismatch", { expenseCount: 4 }],
+    ["trend amount mismatch", { monthlyTrend: [{ ...overview.monthlyTrend[0], totalExpense: 39 }, ...overview.monthlyTrend.slice(1)] }],
+    ["trend count mismatch", { monthlyTrend: [{ ...overview.monthlyTrend[0], expenseCount: 1 }, ...overview.monthlyTrend.slice(1)] }],
+    ["category amount mismatch", { categoryBreakdown: [{ ...overview.categoryBreakdown[0], totalExpense: 29 }, ...overview.categoryBreakdown.slice(1)] }],
+    ["category count mismatch", { categoryBreakdown: [{ ...overview.categoryBreakdown[0], expenseCount: 2 }, ...overview.categoryBreakdown.slice(1)] }],
+    ["project amount mismatch", { projectComparison: [{ ...overview.projectComparison[0], totalExpense: 59 }, zeroProject] }],
+    ["project count mismatch", { projectComparison: [{ ...overview.projectComparison[0], expenseCount: 2 }, zeroProject] }],
+  ];
+  for (const field of ["totalExpense", "expenseCount"]) {
+    for (const value of [-1, 0, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+      cases.push([`${field} ${value}`, { monthlyCategoryBreakdown: [{ ...food, [field]: value }, utilities, unclassified] }]);
+    }
+  }
+  const emptyTotals = { totalExpense: 0, expenseCount: 0 };
+  const emptyOverview = {
+    ...overview, ...emptyTotals, categoryBreakdown: [], monthlyCategoryBreakdown: [],
+    endMonthComparison: { ...overview.endMonthComparison, totalExpense: 0, difference: 0, comparisonState: "BOTH_MONTHS_EMPTY" },
+    monthlyTrend: overview.monthlyTrend.map(row => ({ ...row, ...emptyTotals })),
+    projectComparison: [{ ...overview.projectComparison[0], ...emptyTotals }, zeroProject],
+  };
+  const singleMonth = {
+    ...overview, ...emptyTotals, period: { startMonth: endMonth, endMonth },
+    monthlyTrend: [{ month: endMonth, ...emptyTotals }], categoryBreakdown: [], monthlyCategoryBreakdown: [],
+    endMonthComparison: {
+      month: endMonth, totalExpense: 0, previousMonth: "2027-01", previousTotalExpense: 15,
+      difference: -15, percentageChange: "-100.00", comparisonState: "COMPARABLE",
+    },
+    projectComparison: emptyOverview.projectComparison,
+  };
+  const boundary = {
+    ...singleMonth, period: { startMonth: "0001-01", endMonth: "0001-01" },
+    monthlyTrend: [{ month: "0001-01", ...emptyTotals }],
+    endMonthComparison: {
+      month: "0001-01", totalExpense: 0, previousMonth: null, previousTotalExpense: null,
+      difference: null, percentageChange: null, comparisonState: "NO_PREVIOUS_MONTH",
+    },
+  };
+  const originalMode = globalThis.__SPENDINGMATE_PORTFOLIO_DEMO__;
+  try {
+    for (const demoMode of [false, true]) {
+      globalThis.__SPENDINGMATE_PORTFOLIO_DEMO__ = demoMode;
+      let payload = overview;
+      const { getAnalyticsOverview } = load("src/api/analyticsApi.ts", { apiRequest: async path => {
+        assert.equal(path, `${demoMode ? "/api/demo/analytics" : "/api/analytics"}?startMonth=${requestedStart}&endMonth=${requestedEnd}&projectType=CONTINUOUS&projectToken=${publicToken}&projectToken=${secondToken}`);
+        return payload;
+      } });
+      let requestedStart = startMonth, requestedEnd = endMonth;
+      const fetchOverview = () => getAnalyticsOverview([publicToken, secondToken], requestedStart, requestedEnd);
+      assert.deepEqual(await fetchOverview(), overview);
+      payload = { ...overview };
+      delete payload.monthlyCategoryBreakdown;
+      assert.deepEqual(await fetchOverview(), payload, "old response without the field");
+      payload = emptyOverview;
+      assert.deepEqual(await fetchOverview(), emptyOverview);
+      for (const [name, invalid] of cases) {
+        payload = { ...overview, ...invalid };
+        await assert.rejects(fetchOverview(), /Invalid Analytics overview/, `${demoMode ? "demo" : "DEV"}: ${name}`);
+      }
+      for (const [name, invalid] of invalidRetainedFields) {
+        for (const legacy of [false, true]) {
+          payload = { ...overview, ...invalid };
+          if (legacy) delete payload.monthlyCategoryBreakdown;
+          // Undefined represents an omitted property on the wire.
+          payload = JSON.parse(JSON.stringify(payload));
+          await assert.rejects(fetchOverview(), /Invalid Analytics overview/, `${demoMode ? "demo" : "DEV"}: ${legacy ? "old" : "new"} ${name}`);
+        }
+      }
+      requestedStart = endMonth;
+      payload = singleMonth;
+      assert.deepEqual(await fetchOverview(), singleMonth);
+      payload = { ...singleMonth, endMonthComparison: { ...singleMonth.endMonthComparison, percentageChange: "-99.99" } };
+      await assert.rejects(fetchOverview(), /Invalid Analytics overview/, "percentage differs from the exact ratio");
+      for (const [current, previous, rate] of [
+        [1001, 800, "25.13"], [599, 800, "-25.13"], [99_999, 100_000, "0.00"],
+        [Number.MAX_SAFE_INTEGER, 1, "900719925474099000.00"],
+      ]) {
+        const totals = { totalExpense: current, expenseCount: 1 };
+        const category = { ...totals, category: "FOOD" };
+        payload = {
+          ...singleMonth, ...totals,
+          endMonthComparison: { ...singleMonth.endMonthComparison, totalExpense: current, previousTotalExpense: previous,
+            difference: current - previous, percentageChange: rate },
+          monthlyTrend: [{ ...totals, month: endMonth }],
+          categoryBreakdown: [category], monthlyCategoryBreakdown: [{ ...category, month: endMonth }],
+          projectComparison: [{ ...overview.projectComparison[0], ...totals }, zeroProject],
+        };
+        assert.deepEqual(await fetchOverview(), payload);
+      }
+      requestedStart = requestedEnd = "0001-01";
+      payload = boundary;
+      assert.deepEqual(await fetchOverview(), boundary);
+      payload = { ...boundary, endMonthComparison: { ...boundary.endMonthComparison, difference: 0 } };
+      await assert.rejects(fetchOverview(), /Invalid Analytics overview/, "first representable month requires nulls");
+    }
+  } finally {
+    if (originalMode === undefined) delete globalThis.__SPENDINGMATE_PORTFOLIO_DEMO__;
+    else globalThis.__SPENDINGMATE_PORTFOLIO_DEMO__ = originalMode;
+  }
+  console.log(`Dedicated Analytics overview contract: old/new valid, empty, comparison boundary and ${cases.length + 2 * invalidRetainedFields.length + 2} rejection cases per fetch mode PASS.`);
+}
+
 // A fresh process loads the actual client renderer after installing its Node DOM model.
 process.stdout.write(execFileSync(process.execPath, [fileURLToPath(new URL("./checkAnalyticsLineMotionDom.mjs", import.meta.url))], { cwd: root, encoding: "utf8", timeout: 15000 }));
 function harness(relative, dev = true) {

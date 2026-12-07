@@ -19,6 +19,7 @@ import com.splitmate.analytics.dto.AnalyticsMemberResponse;
 import com.splitmate.analytics.dto.AnalyticsOverviewResponse;
 import com.splitmate.analytics.dto.AnalyticsOverviewResponse.EndMonthComparison;
 import com.splitmate.analytics.dto.AnalyticsOverviewResponse.ExcludedProject;
+import com.splitmate.analytics.dto.AnalyticsOverviewResponse.MonthlyCategoryBreakdownItem;
 import com.splitmate.analytics.dto.AnalyticsOverviewResponse.Period;
 import com.splitmate.analytics.dto.AnalyticsOverviewResponse.ProjectSpending;
 import com.splitmate.analytics.dto.AnalyticsMonthResponse;
@@ -132,6 +133,7 @@ final class AnalyticsCalculator {
         included.forEach(project -> projectTotals.put(project.id(), new Totals()));
         Map<YearMonth, Totals> months = new HashMap<>();
         Map<ExpenseCategory, Totals> categories = new HashMap<>();
+        Map<YearMonth, Map<ExpenseCategory, Totals>> categoriesByMonth = new HashMap<>();
         Set<UUID> expenseIds = new HashSet<>();
         Totals period = new Totals();
         YearMonth previous = end.minusMonths(1);
@@ -147,23 +149,71 @@ final class AnalyticsCalculator {
                 period.add(expense.amount());
                 project.add(expense.amount());
                 categories.computeIfAbsent(expense.category(), ignored -> new Totals()).add(expense.amount());
+                categoriesByMonth.computeIfAbsent(month, ignored -> new HashMap<>())
+                        .computeIfAbsent(expense.category(), ignored -> new Totals()).add(expense.amount());
             }
         }
         long total = safe(period.amount);
         long count = safe(period.count);
         long endTotal = months.getOrDefault(end, new Totals()).amount;
         AnalyticsComparisonResponse comparison = comparison(end, endTotal, months);
+        List<AnalyticsCategoryResponse> categoryBreakdown = categoryResponses(categories);
+        List<AnalyticsMonthResponse> trend = monthlyTrend(start, end, months);
+        List<MonthlyCategoryBreakdownItem> monthlyCategoryBreakdown = monthlyCategoryBreakdown(categoriesByMonth);
+        List<ProjectSpending> projectComparison = included.stream().map(project -> {
+            Totals totals = projectTotals.get(project.id());
+            return new ProjectSpending(project.publicToken(), project.name(), totals.amount, totals.count);
+        }).toList();
+        validateMonthlyCategoryTotals(period, trend, categoryBreakdown, monthlyCategoryBreakdown, projectComparison);
         return new AnalyticsOverviewResponse(ProjectType.CONTINUOUS, "EXCLUDED", ProjectCurrency.JPY,
                 new Period(start.toString(), end.toString()),
                 included.stream().map(SelectedProject::publicToken).toList(), excluded, total, count,
                 new EndMonthComparison(end.toString(), endTotal, comparison.previousMonth(),
                         comparison.previousTotalExpense(), comparison.difference(),
                         comparison.percentageChange(), comparison.comparisonState()),
-                categoryResponses(categories), monthlyTrend(start, end, months),
-                included.stream().map(project -> {
-                    Totals totals = projectTotals.get(project.id());
-                    return new ProjectSpending(project.publicToken(), project.name(), totals.amount, totals.count);
-                }).toList());
+                categoryBreakdown, trend, monthlyCategoryBreakdown, projectComparison);
+    }
+
+    private List<MonthlyCategoryBreakdownItem> monthlyCategoryBreakdown(
+            Map<YearMonth, Map<ExpenseCategory, Totals>> categoriesByMonth
+    ) {
+        List<MonthlyCategoryBreakdownItem> breakdown = new ArrayList<>();
+        for (YearMonth month : categoriesByMonth.keySet().stream().sorted().toList()) {
+            for (AnalyticsCategoryResponse category : categoryResponses(categoriesByMonth.get(month))) {
+                breakdown.add(new MonthlyCategoryBreakdownItem(month.toString(), category.category(),
+                        category.totalExpense(), category.expenseCount()));
+            }
+        }
+        return List.copyOf(breakdown);
+    }
+
+    private void validateMonthlyCategoryTotals(
+            Totals period, List<AnalyticsMonthResponse> trend, List<AnalyticsCategoryResponse> categories,
+            List<MonthlyCategoryBreakdownItem> breakdown, List<ProjectSpending> projects
+    ) {
+        Map<String, Totals> byMonth = new HashMap<>();
+        Map<ExpenseCategory, Totals> byCategory = new HashMap<>();
+        Totals breakdownTotal = new Totals();
+        for (MonthlyCategoryBreakdownItem row : breakdown) {
+            byMonth.computeIfAbsent(row.month(), ignored -> new Totals()).add(row.totalExpense(), row.expenseCount());
+            byCategory.computeIfAbsent(row.category(), ignored -> new Totals()).add(row.totalExpense(), row.expenseCount());
+            breakdownTotal.add(row.totalExpense(), row.expenseCount());
+        }
+        Totals projectTotal = new Totals();
+        for (ProjectSpending project : projects) {
+            projectTotal.add(project.totalExpense(), project.expenseCount());
+        }
+        require(breakdownTotal.matches(period.amount, period.count) && projectTotal.matches(period.amount, period.count));
+
+        Totals empty = new Totals();
+        for (AnalyticsMonthResponse month : trend) {
+            require(byMonth.getOrDefault(month.month(), empty).matches(month.totalExpense(), month.expenseCount()));
+        }
+        require(byCategory.size() == categories.size());
+        for (AnalyticsCategoryResponse category : categories) {
+            require(byCategory.getOrDefault(category.category(), empty)
+                    .matches(category.totalExpense(), category.expenseCount()));
+        }
     }
 
     private List<Participant> validateExpense(UUID projectId, Expense expense, Set<UUID> expenseIds) {
@@ -296,8 +346,16 @@ final class AnalyticsCalculator {
         private long count;
 
         void add(long value) {
+            add(value, 1);
+        }
+
+        void add(long value, long expenseCount) {
             amount = Math.addExact(amount, value);
-            count = Math.addExact(count, 1);
+            count = Math.addExact(count, expenseCount);
+        }
+
+        boolean matches(long totalExpense, long expenseCount) {
+            return amount == totalExpense && count == expenseCount;
         }
     }
 
