@@ -80,13 +80,16 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/api/demo/analytics") {
       if (onOverview && await onOverview()) return json(res, 404, { code: "PROJECT_NOT_FOUND" });
       const month = url.searchParams.get("endMonth"), token = url.searchParams.get("projectToken");
+      const previous = new Date(`${month}-01T00:00:00Z`);
+      previous.setUTCMonth(previous.getUTCMonth() - 1);
       const totals = { totalExpense: token === tokenA ? 10234 : 20678, expenseCount: 1 };
       return json(res, 200, {
         ...totals, currency: "JPY", projectType: "CONTINUOUS", eventInclusion: "EXCLUDED",
         period: { startMonth: month, endMonth: month }, includedProjectTokens: [token], excludedProjects: [],
-        endMonthComparison: { month, totalExpense: totals.totalExpense, previousMonth: "2026-10", previousTotalExpense: 0,
+        endMonthComparison: { month, totalExpense: totals.totalExpense, previousMonth: previous.toISOString().slice(0, 7), previousTotalExpense: 0,
           difference: totals.totalExpense, comparisonState: "NO_PREVIOUS_DATA", percentageChange: null },
         categoryBreakdown: [{ ...totals, category: "FOOD" }],
+        monthlyCategoryBreakdown: [{ ...totals, month, category: "FOOD" }],
         monthlyTrend: [{ ...totals, month }], projectComparison: [{ ...totals, publicToken: token, name: token === tokenA ? a.name : b.name }],
       });
     }

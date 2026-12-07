@@ -1,4 +1,5 @@
-import { AnalyticsLinkedCategories } from "./AnalyticsLinkedCategories";
+import type { AnalyticsOverviewResponse, MonthlyCategoryBreakdownItem } from "../../api/analyticsApi";
+import { AnalyticsLinkedCategories, type LinkedCategoryData } from "./AnalyticsLinkedCategories";
 import type { DemoExpense } from "./dedicatedAnalyticsDemoData";
 import type { DedicatedAnalyticsData, DedicatedAnalyticsState } from "./dedicatedAnalyticsPresentation";
 import { AllAnalysis, chartAxis } from "./AnalyticsV4Charts";
@@ -17,14 +18,43 @@ export function currentAnalysis(data: DedicatedAnalyticsData): Analysis {
   };
 }
 export function monthlyChartAxis(maximum: number) { const max=chartAxis(maximum);return {maximum:max,ticks:[0,max/3,max*2/3,max]}; }
+
+function liveCategorySeries(overview: AnalyticsOverviewResponse, analysis: Analysis) {
+  if (overview.monthlyCategoryBreakdown === undefined) {
+    // Older servers only identify the month of a category total for a one-month range.
+    if (overview.monthlyTrend.length !== 1) return null;
+    return overview.categoryBreakdown.map((bucket, index) => ({
+      ...analysis.categories[index], values: [bucket.totalExpense], counts: [bucket.expenseCount],
+    }));
+  }
+
+  const rowsByCategory = new Map<string | null, Map<string, MonthlyCategoryBreakdownItem>>();
+  for (const row of overview.monthlyCategoryBreakdown) {
+    const rowsByMonth = rowsByCategory.get(row.category) ?? new Map<string, MonthlyCategoryBreakdownItem>();
+    rowsByMonth.set(row.month, row);
+    rowsByCategory.set(row.category, rowsByMonth);
+  }
+  return analysis.categories.map(category => {
+    const rowsByMonth = rowsByCategory.get(category.id);
+    const monthlyRows = analysis.labels.map(month => rowsByMonth?.get(month));
+    return {
+      ...category,
+      values: monthlyRows.map(row => row?.totalExpense ?? 0),
+      counts: monthlyRows.map(row => row?.expenseCount ?? 0),
+    };
+  });
+}
+
 export function DedicatedAnalytics({ state, categoryView, onCategoryViewChange, onFinishLoading, onReselect, records, donutReplay }: { state: DedicatedAnalyticsState; categoryView: CategoryView; onCategoryViewChange: (v: CategoryView) => void; onFinishLoading?: () => void; onReselect?: () => void; records?: DemoExpense[]; donutReplay?: DonutReplay }) {
   if (state.status === "ready") {
     const { data, live } = state;
     const analysis = currentAnalysis(data);
-    const linked = records ? { ...analysis, utilities: [], records }
-      : live ? { ...analysis, categorySeries: data.monthlyTrend.length === 1 ? data.categoryBreakdown.map((bucket, index) => ({
-        ...analysis.categories[index], values: [bucket.totalExpense], counts: [bucket.expenseCount],
-      })) : null } : undefined;
+    let linked: LinkedCategoryData | undefined;
+    if (records) {
+      linked = { ...analysis, utilities: [], records };
+    } else if (live) {
+      linked = { ...analysis, categorySeries: liveCategorySeries(data, analysis) };
+    }
     return <>{data.excludedProjects.length ? <p role="status">選択からイベントProjectを{data.excludedProjects.length}件除外しました。</p> : null}
     <AllAnalysis data={analysis} current
       categoryAnalysis={linked ? <AnalyticsLinkedCategories current data={linked} scope={JSON.stringify([data.includedProjectTokens,data.period])}

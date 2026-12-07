@@ -1189,7 +1189,8 @@ console.log('Donut restoration DOM model: zero waiting/entry, 40ms stagger and p
    await waitFor(()=>node.textContent.includes('¥1,234'));
    assert.equal(painted(),0);
    observeTarget(ring(),true);await finishReveal();
-   older.send(response([a],[end],[9999],previousZero,[],[9999]));
+   older.send(response([a],[end],[9999],{ ...previousZero, difference: 9999 },
+     [{category:'FOOD',totalExpense:9999,expenseCount:1}],[9999]));
    await new Promise(setImmediate);
    assert.match(endMonthKpi(),/前月の支出なし/);
    assert.match(monthDetails(),/前月の支出が0円/);
@@ -1398,9 +1399,11 @@ console.log('Donut restoration DOM model: zero waiting/entry, 40ms stagger and p
    }
 
    function queryResponseForRestore(){
-     return response([a],[start,end],[20,35],{
+     const restored = response([a],[start,end],[20,35],{
        previousMonth:start,previousTotalExpense:20,difference:15,percentageChange:'75.00',comparisonState:'COMPARABLE',
      },[{category:'FOOD',totalExpense:55,expenseCount:2}],[55]);
+     restored.projectComparison[0].expenseCount = 2;
+     return restored;
    }
 
    for(const invalid of [
@@ -1423,9 +1426,102 @@ console.log('Donut restoration DOM model: zero waiting/entry, 40ms stagger and p
    Object.defineProperty(win,'sessionStorage',{configurable:true,get(){throw new Error('storage disabled');}});
    render(true);
    select(a.name);
-   (await read(next++,analyticsPath([a],end,end))).send(response([a],[end],[35],previousZero,
+   (await read(next++,analyticsPath([a],end,end))).send(response([a],[end],[35],{ ...previousZero, difference: 35 },
      [{category:'FOOD',totalExpense:35,expenseCount:1}],[35]));
    await waitFor(()=>node.textContent.includes('¥35'));
+
+   const firstMonth = previousMonth(start);
+   setMonth('start', firstMonth);
+   click('適用');
+   const categories = [
+     { category: 'FOOD', totalExpense: 90, expenseCount: 2 },
+     { category: 'UTILITIES', totalExpense: 30, expenseCount: 2 },
+     { category: null, totalExpense: 30, expenseCount: 1 },
+   ];
+   const linkedOverview = response([a], [firstMonth, start, end], [60, 0, 90], {
+     ...previousZero, difference: 90,
+   }, categories, [150]);
+   linkedOverview.expenseCount = 5;
+   linkedOverview.monthlyTrend[0].expenseCount = 2;
+   linkedOverview.monthlyTrend[2].expenseCount = 3;
+   linkedOverview.projectComparison[0].expenseCount = 5;
+   linkedOverview.monthlyCategoryBreakdown = [
+     { month: firstMonth, category: 'FOOD', totalExpense: 40, expenseCount: 1 },
+     { month: firstMonth, category: 'UTILITIES', totalExpense: 20, expenseCount: 1 },
+     { month: end, category: 'FOOD', totalExpense: 50, expenseCount: 1 },
+     { month: end, category: 'UTILITIES', totalExpense: 10, expenseCount: 1 },
+     { month: end, category: null, totalExpense: 30, expenseCount: 1 },
+   ];
+   const newOverviewPath = analyticsPath([a], firstMonth, end);
+   const malformedLegacy = { ...linkedOverview };
+   delete malformedLegacy.monthlyCategoryBreakdown;
+   delete malformedLegacy.monthlyTrend;
+   (await read(next++, newOverviewPath)).send(malformedLegacy);
+   await waitFor(() => node.textContent.includes('支出データを取得できませんでした'));
+   assert.doesNotMatch(node.textContent, /¥35|¥150|月次支出推移/);
+   click('再試行');
+   (await read(next++, newOverviewPath)).send({ ...linkedOverview, monthlyCategoryBreakdown: null });
+   const linkedKey = analyticsKeys.overview([a.publicToken], firstMonth, end);
+   await waitFor(() => queryClient.getQueryState(linkedKey)?.fetchStatus === 'idle'
+     && node.textContent.includes('支出データを取得できませんでした'));
+   assert.doesNotMatch(node.textContent, /¥35|¥150|月次支出推移/);
+   click('再試行');
+   (await read(next++, newOverviewPath)).send(linkedOverview);
+   await waitFor(() => node.textContent.includes('¥150'));
+
+   const categoryControl = (key, donut) => walk(node).find(element => donut
+     ? element.getAttribute?.('data-category-control') === key
+     : hasClass(element, 'f-rank-row') && element.getAttribute('data-key') === key);
+   const assertTrend = (label, values, stroke) => {
+     const points = walk(node).filter(element => hasClass(element, 'chart-point-hit'));
+     assert.equal(points.length, values.length);
+     for (const [index, point] of points.entries()) {
+       const [title] = point.getAttribute('aria-label').split('・前月比');
+       assert.ok(title.startsWith(label + '・'));
+       assert.ok(title.endsWith(' ¥' + values[index]));
+     }
+     assert.equal(walk(node).find(element => element.localName === 'polyline').getAttribute('stroke'), stroke);
+   };
+   const center = () => walk(node).find(element => hasClass(element, 'linked-donut-exact')).textContent;
+   const foodArc = categoryControl('FOOD', true);
+   const initialKpi = walk(node).find(element => element.getAttribute?.('aria-label') === '分析サマリー').textContent;
+   assertTrend('支出合計', [60, 0, 90], 'var(--bright)');
+   flushSync(() => eventProps(foodArc).onPointerEnter({ pointerType: 'mouse' }));
+   assert.match(center(), /食費 ¥90/);
+   assertTrend('支出合計', [60, 0, 90], 'var(--bright)');
+   flushSync(() => eventProps(foodArc).onPointerLeave());
+
+   flushSync(() => eventProps(foodArc).onClick());
+   assert.equal(categoryControl('FOOD', false).getAttribute('aria-pressed'), 'true');
+   assert.match(center(), /食費 ¥90/);
+   assertTrend('食費', [40, 0, 50], 'var(--c1)');
+   const utilitiesBar = categoryControl('UTILITIES', false);
+   flushSync(() => eventProps(utilitiesBar).onFocus());
+   assert.match(center(), /光熱費 ¥30/);
+   assertTrend('食費', [40, 0, 50], 'var(--c1)');
+   let prevented = false;
+   const keyPress = key => flushSync(() => eventProps(utilitiesBar).onKeyDown({
+     key, preventDefault() { prevented = true; },
+   }));
+   keyPress('Enter');
+   assert.equal(prevented, true);
+   assert.equal(categoryControl('UTILITIES', true).getAttribute('aria-pressed'), 'true');
+   assertTrend('光熱費', [20, 0, 10], 'var(--c3)');
+   click('適用');
+   assertTrend('光熱費', [20, 0, 10], 'var(--c3)');
+   keyPress('Escape');
+   assertTrend('支出合計', [60, 0, 90], 'var(--bright)');
+   selectCategory('unclassified');
+   assert.match(center(), /未分類 ¥30/);
+   assertTrend('未分類', [0, 0, 30], 'var(--c8)');
+   selectCategory('unclassified');
+   assertTrend('支出合計', [60, 0, 90], 'var(--bright)');
+   selectCategory('FOOD');
+   click('選択解除');
+   assertTrend('支出合計', [60, 0, 90], 'var(--bright)');
+   assert.equal(walk(node).find(element => element.getAttribute?.('aria-label') === '分析サマリー').textContent, initialKpi);
+   assert.equal(walk(node).find(element => element.getAttribute?.('data-key') === a.publicToken).getAttribute('data-amount'), '150');
+   assert.match(categoryControl('FOOD', false).textContent, /60.0%/);
  }finally{
    flushSync(()=>client.unmount());
    desktopViewport.matches=wasCompact;
@@ -1434,5 +1530,5 @@ console.log('Donut restoration DOM model: zero waiting/entry, 40ms stagger and p
    globalThis.fetch=originalFetch;
    delete win.sessionStorage;
  }
- console.log('DEV Current API: selection, retry, invalidation, single-month API comparison and category-history states, deletion during catalog/overview reads, cached ranges and remount PASS.');
+ console.log('DEV Current API: selection, retry, invalidation, single-month API comparison and category-history states, deletion during catalog/overview reads, cached ranges, remount, legacy fallback and exact linked multi-month series PASS.');
 }

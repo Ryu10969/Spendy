@@ -14,14 +14,18 @@ import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import com.splitmate.analytics.dto.AnalyticsCategoryResponse;
 import com.splitmate.analytics.dto.AnalyticsMemberResponse;
+import com.splitmate.analytics.dto.AnalyticsOverviewResponse.MonthlyCategoryBreakdownItem;
 import com.splitmate.analytics.dto.ProjectMonthlyAnalyticsResponse;
 import com.splitmate.analytics.service.AnalyticsCalculator.Expense;
 import com.splitmate.analytics.service.AnalyticsCalculator.Member;
 import com.splitmate.analytics.service.AnalyticsCalculator.Participant;
+import com.splitmate.analytics.service.AnalyticsCalculator.SelectedProject;
 import com.splitmate.expense.domain.ExpenseCategory;
+import com.splitmate.project.domain.ProjectType;
 
 class AnalyticsCalculatorTests {
 
@@ -170,6 +174,37 @@ class AnalyticsCalculatorTests {
         assertThatThrownBy(() -> calculate(List.of(expense(1, MONTH, Long.MAX_VALUE, null, alice,
                 new Participant(alice, Long.MAX_VALUE, 1), new Participant(bob, 1, 2)))))
                 .isInstanceOf(AnalyticsAmountOutOfRangeException.class);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2, 6, 12, 24})
+    void returnsExactMonthlyCategoryRowsAndKeepsComparisonOnlyExpensesOut(int months) {
+        YearMonth start = MONTH.minusMonths(months - 1L);
+        var project = new SelectedProject(PROJECT, "A".repeat(43), "Analytics", ProjectType.CONTINUOUS);
+        var expenses = List.of(
+                expense(4, MONTH, 20, null, alice, new Participant(alice, 20, 1)),
+                expense(2, start, 40, ExpenseCategory.FOOD, alice, new Participant(alice, 40, 1)),
+                expense(3, MONTH, 30, ExpenseCategory.OTHER, alice, new Participant(alice, 30, 1)),
+                expense(1, MONTH.minusMonths(1), 10, ExpenseCategory.FOOD, alice, new Participant(alice, 10, 1)));
+        var response = calculator.calculateOverview(List.of(project), start, MONTH, expenses);
+
+        List<MonthlyCategoryBreakdownItem> expectedRows = new ArrayList<>();
+        if (months == 2) {
+            expectedRows.add(new MonthlyCategoryBreakdownItem(start.toString(), ExpenseCategory.FOOD, 50, 2));
+        } else {
+            expectedRows.add(new MonthlyCategoryBreakdownItem(start.toString(), ExpenseCategory.FOOD, 40, 1));
+            if (months > 2) {
+                expectedRows.add(new MonthlyCategoryBreakdownItem("2026-09", ExpenseCategory.FOOD, 10, 1));
+            }
+        }
+        expectedRows.add(new MonthlyCategoryBreakdownItem("2026-10", ExpenseCategory.OTHER, 30, 1));
+        expectedRows.add(new MonthlyCategoryBreakdownItem("2026-10", null, 20, 1));
+
+        assertThat(response.monthlyCategoryBreakdown()).containsExactlyElementsOf(expectedRows);
+        assertThat(response.monthlyTrend()).hasSize(months);
+        assertThat(response.endMonthComparison().previousTotalExpense()).isEqualTo(months == 2 ? 50L : 10L);
+        assertThat(response.totalExpense()).isEqualTo(months == 1 ? 90 : 100);
+        assertThat(response.expenseCount()).isEqualTo(months == 1 ? 3 : 4);
     }
 
     private ProjectMonthlyAnalyticsResponse calculate(List<Expense> expenses) {

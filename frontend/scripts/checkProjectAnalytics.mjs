@@ -84,9 +84,12 @@ for (const code of ["ANALYTICS_AMOUNT_OUT_OF_RANGE", "ANALYTICS_CALCULATION_INVA
 // Real QueryObserver exercises a month switch, an ignored late response, and mutation invalidation.
 let queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
 const reads = [];
-const api = load("../src/api/analyticsApi.ts", { "./client": {
-  apiRequest: (url, init) => new Promise((resolve, reject) => reads.push({ url, init, resolve, reject })),
-} });
+const api = load("../src/api/analyticsApi.ts", {
+  "../utils/formatPercentage": load("../src/utils/formatPercentage.ts"),
+  "./client": {
+    apiRequest: (url, init) => new Promise((resolve, reject) => reads.push({ url, init, resolve, reject })),
+  },
+});
 let options;
 const queryHooks = {
   useQuery: (value) => { options = value; return { ...ready(undefined), refetch: () => {} }; },

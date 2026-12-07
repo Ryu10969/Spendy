@@ -1,6 +1,9 @@
 import type { ExpenseCategory } from "../../api/expenseApi";
 import type { AnalyticsOverviewResponse } from "../../api/analyticsApi";
 import { expenseCategoryOptions } from "../../features/expenses/expenseCategories";
+import { percentage } from "../../utils/formatPercentage";
+
+export { percentage };
 
 export type AnalyticsSelection = { projectTokens: string[]; startMonth: string; endMonth: string };
 export type AnalyticsProject = { publicToken: string; name: string; projectType: "CONTINUOUS" | "EVENT" };
@@ -40,14 +43,6 @@ export function selectionMonths(selection: AnalyticsSelection, projects: Analyti
     const value = start + i;
     return `${String(Math.floor(value / 12)).padStart(4, "0")}-${String(value % 12 + 1).padStart(2, "0")}`;
   });
-}
-
-// Exact HALF_UP labels; no money enters floating-point arithmetic.
-export function percentage(numerator: bigint, denominator: bigint): string {
-  if (denominator <= 0n) throw new Error("割合の分母は正の整数が必要です。");
-  const absolute = numerator < 0n ? -numerator : numerator;
-  const rounded = (absolute * 10000n * 2n + denominator) / (denominator * 2n);
-  return `${numerator < 0n && rounded > 0n ? "-" : ""}${rounded / 100n}.${String(rounded % 100n).padStart(2, "0")}`;
 }
 
 export function share(amount: number, total: number): string {

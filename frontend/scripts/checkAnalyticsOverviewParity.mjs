@@ -32,6 +32,14 @@ const expenseBody = (project, amount, paidOn, category) => ({
 });
 const createExpense = (project, amount, paidOn, category) =>
   request(expensePath(project), "POST", expenseBody(project, amount, paidOn, category));
+
+function assertMonthlyCategories(data, expected) {
+  assert.ok(Object.hasOwn(data, "monthlyCategoryBreakdown"), "a new server must return the field");
+  assert.deepEqual(data.monthlyCategoryBreakdown, expected.map(([month, category, totalExpense, expenseCount]) => (
+    { month, category, totalExpense, expenseCount }
+  )));
+}
+
 const firstExpense = await createExpense(first, 1200, "2026-09-01", "FOOD");
 assert.deepEqual(firstExpense.participants.map(row => row.allocatedShare), [600, 600]);
 const previousExpense = await createExpense(second, 600, "2026-10-01", "UTILITIES");
@@ -47,13 +55,14 @@ try {
   for (const project of [second, event, first]) search.append("projectToken", project.publicToken);
   const path = `/api/analytics?${search}`;
   const yen = value => `¥${value.toLocaleString("ja-JP")}`;
-  async function check({ total, count, trend, rate, categories, projectTotals }) {
+  async function check({ total, count, trend, rate, categories, projectTotals, monthlyCategories }) {
     const data = await request(path);
     assert.equal(data.totalExpense, total);
     assert.equal(data.expenseCount, count);
     assert.equal(data.endMonthComparison.percentageChange, rate);
     assert.deepEqual(data.monthlyTrend.map(row => row.totalExpense), trend);
     assert.deepEqual(data.categoryBreakdown.map(row => [row.category, row.totalExpense]), categories);
+    assertMonthlyCategories(data, monthlyCategories);
     assert.deepEqual(Object.fromEntries(data.projectComparison.map(row => [row.publicToken, row.totalExpense])), {
       [first.publicToken]: projectTotals[0], [second.publicToken]: projectTotals[1],
     });
@@ -82,19 +91,68 @@ try {
   }
 
   await check({ total: 3000, count: 4, trend: [1200, 600, 1200], rate: "100.00",
-    categories: [["FOOD", 2150], ["UTILITIES", 600], [null, 250]], projectTotals: [1450, 1550] });
+    categories: [["FOOD", 2150], ["UTILITIES", 600], [null, 250]], projectTotals: [1450, 1550],
+    monthlyCategories: [["2026-09", "FOOD", 1200, 1], ["2026-10", "UTILITIES", 600, 1],
+      ["2026-11", "FOOD", 950, 1], ["2026-11", null, 250, 1]] });
   await request(`${expensePath(second)}/${movedExpense.id}`, "PATCH", {
     ...expenseBody(second, 1000, "2026-10-05", "OTHER"), version: movedExpense.version,
   });
   await check({ total: 3050, count: 4, trend: [1200, 1600, 250], rate: "-84.38",
-    categories: [["FOOD", 1200], ["UTILITIES", 600], ["OTHER", 1000], [null, 250]], projectTotals: [1450, 1600] });
+    categories: [["FOOD", 1200], ["UTILITIES", 600], ["OTHER", 1000], [null, 250]], projectTotals: [1450, 1600],
+    monthlyCategories: [["2026-09", "FOOD", 1200, 1], ["2026-10", "UTILITIES", 600, 1],
+      ["2026-10", "OTHER", 1000, 1], ["2026-11", null, 250, 1]] });
   await request(`${expensePath(second)}/${previousExpense.id}`, "DELETE");
   await check({ total: 2450, count: 3, trend: [1200, 1000, 250], rate: "-75.00",
-    categories: [["FOOD", 1200], ["OTHER", 1000], [null, 250]], projectTotals: [1450, 1000] });
+    categories: [["FOOD", 1200], ["OTHER", 1000], [null, 250]], projectTotals: [1450, 1000],
+    monthlyCategories: [["2026-09", "FOOD", 1200, 1], ["2026-10", "OTHER", 1000, 1], ["2026-11", null, 250, 1]] });
   await createExpense(second, 300, "2026-11-01", null);
   await check({ total: 2750, count: 4, trend: [1200, 1000, 550], rate: "-45.00",
-    categories: [["FOOD", 1200], ["OTHER", 1000], [null, 550]], projectTotals: [1450, 1300] });
-  console.log("Dedicated Analytics HTTP/PostgreSQL to rendered Current parity PASS: totals/count, exact comparison, trend, categories, Projects, Event exclusion and Expense CRUD.");
+    categories: [["FOOD", 1200], ["OTHER", 1000], [null, 550]], projectTotals: [1450, 1300],
+    monthlyCategories: [["2026-09", "FOOD", 1200, 1], ["2026-10", "OTHER", 1000, 1], ["2026-11", null, 550, 2]] });
+
+  const matrixQuery = new URLSearchParams({
+    startMonth: "2027-01", endMonth: "2027-02", projectType: "CONTINUOUS",
+  });
+  for (const project of [first, second]) matrixQuery.append("projectToken", project.publicToken);
+  const getMatrix = () => request(`/api/analytics?${matrixQuery}`);
+  assertMonthlyCategories(await getMatrix(), []);
+
+  const januaryFood = await createExpense(first, 10, "2027-01-05", "FOOD");
+  const januaryUtilities = await createExpense(second, 20, "2027-01-06", "UTILITIES");
+  const februaryFood = await createExpense(second, 20, "2027-02-06", "FOOD");
+  const februaryUtilities = await createExpense(first, 10, "2027-02-05", "UTILITIES");
+  const matrix = await getMatrix();
+  // Swapping both pairs of cells would preserve all month and category margins.
+  assert.deepEqual(matrix.monthlyTrend.map(row => [row.totalExpense, row.expenseCount]), [[30, 2], [30, 2]]);
+  assert.deepEqual(matrix.categoryBreakdown.map(row => [row.totalExpense, row.expenseCount]), [[30, 2], [30, 2]]);
+  assertMonthlyCategories(matrix, [
+    ["2027-01", "FOOD", 10, 1], ["2027-01", "UTILITIES", 20, 1],
+    ["2027-02", "FOOD", 20, 1], ["2027-02", "UTILITIES", 10, 1],
+  ]);
+
+  const updateExpense = (project, expense, paidOn, category) =>
+    request(`${expensePath(project)}/${expense.id}`, "PATCH", {
+      ...expenseBody(project, expense.amount, paidOn, category), version: expense.version,
+    });
+  await updateExpense(first, januaryFood, januaryFood.paidOn, "UTILITIES");
+  assertMonthlyCategories(await getMatrix(), [
+    ["2027-01", "UTILITIES", 30, 2], ["2027-02", "FOOD", 20, 1], ["2027-02", "UTILITIES", 10, 1],
+  ]);
+  await updateExpense(second, februaryFood, "2027-01-06", februaryFood.category);
+  assertMonthlyCategories(await getMatrix(), [
+    ["2027-01", "FOOD", 20, 1], ["2027-01", "UTILITIES", 30, 2], ["2027-02", "UTILITIES", 10, 1],
+  ]);
+  await updateExpense(first, februaryUtilities, "2027-01-05", "OTHER");
+  assertMonthlyCategories(await getMatrix(), [
+    ["2027-01", "FOOD", 20, 1], ["2027-01", "UTILITIES", 30, 2], ["2027-01", "OTHER", 10, 1],
+  ]);
+  await request(`${expensePath(second)}/${januaryUtilities.id}`, "DELETE");
+  const afterDelete = await getMatrix();
+  assertMonthlyCategories(afterDelete, [
+    ["2027-01", "FOOD", 20, 1], ["2027-01", "UTILITIES", 10, 1], ["2027-01", "OTHER", 10, 1],
+  ]);
+  assert.deepEqual(afterDelete.monthlyTrend.map(row => [row.totalExpense, row.expenseCount]), [[40, 3], [0, 0]]);
+  console.log("Dedicated Analytics HTTP/PostgreSQL to rendered Current parity PASS: totals/count, exact comparison, trend, categories, Projects, Event exclusion and exact month/category cells across Expense CRUD.");
 } finally {
   await server.close();
 }
